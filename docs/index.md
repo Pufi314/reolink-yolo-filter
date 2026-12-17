@@ -2,8 +2,8 @@
 
 ## Files
 
-- `watcher.py` — IMAP polling, YOLOv8 classification, and SMTP forwarding; camera images are not stored locally.
-- `Dockerfile` and `docker-compose.yml` — CPU-only container build and model-configuration volume setup.
+- `watcher.py` — IMAP polling, YOLOv8 classification, SMTP forwarding, and camera-organized photo archiving.
+- `Dockerfile` and `docker-compose.yml` — CPU-only container build and NAS archive/model-configuration mounts.
 - `requirements.txt` — Python runtime dependencies.
 - `.env.example` — configuration template; copy it to `.env` and fill in credentials.
 - [Active PRD](001-reolink-email-security-filter.md) — behaviors and implementation decisions.
@@ -19,9 +19,9 @@
    - If your account uses multi-factor authentication, create a provider-approved app password for IMAP and SMTP rather than using your normal sign-in password. The optional `POLL_INTERVAL_SECONDS` and `RECONNECT_DELAY_SECONDS` control inbox polling and retry delays.
 
    Keep the real `.env` private; Compose loads it into the container and `.gitignore` excludes it from Git. Do not start the service with the untouched example credentials.
-3. The repository includes `data/model-cache` for the Ultralytics runtime configuration bind mount. Keep that folder beside `docker-compose.yml` when copying the project to the NAS. Set `PUID` and `PGID` to the numeric user and group IDs that have read/write access to it, then grant that account access in File Station.
-4. Build and start the project. The image installs CPU-only PyTorch and downloads `yolov8n.pt` at build time. Only Ultralytics runtime configuration is mounted outside the container; alert photos are not saved by the service.
-5. Check the project’s container logs in Container Manager. The service polls the INBOX and sends one email per qualifying JPEG attachment, using the camera name alone (for example, `[Sprcha]`) as the subject when recognized, or preserving the original subject otherwise. Image bytes are held in memory while being processed and sent; there is no NAS photo archive.
+3. The repository includes `data/model-cache` and `data/archive` for the bind mounts. Keep both folders beside `docker-compose.yml` when copying the project to the NAS. Set `PUID` and `PGID` to the numeric user and group IDs that have read/write access to both folders, then grant that account access in File Station.
+4. Build and start the project. The image installs CPU-only PyTorch and downloads `yolov8n.pt` at build time. The archive and Ultralytics runtime configuration are mounted outside the container.
+5. Check the project’s container logs in Container Manager. The service polls the INBOX and sends one email per qualifying JPEG attachment, using the camera name alone (for example, `[Sprcha]`) as the subject when recognized, or preserving the original subject otherwise. Qualifying images are saved before email delivery under `data/archive/<camera>/` with flat UTC timestamp filenames such as `2026.12.17_13.50.00_camera-alert.jpg`. Unknown camera names are stored under `data/archive/Unknown/`. False triggers are not saved. No automatic archive deletion is configured.
 
 To validate the Python code and tests locally, run:
 

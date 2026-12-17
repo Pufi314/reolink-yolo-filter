@@ -8,11 +8,14 @@ import os
 import re
 import smtplib
 import ssl
+import tempfile
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from email import message_from_bytes
 from email.message import EmailMessage, Message
 from email.policy import default
+from email.utils import parsedate_to_datetime
 from io import BytesIO
 from pathlib import Path
 from typing import Mapping
@@ -43,6 +46,7 @@ class Config:
     target_emails: tuple[str, ...]
     confidence_threshold: float
     camera_confidence_thresholds: Mapping[str, float]
+    archive_dir: Path
     poll_interval_seconds: int
     reconnect_delay_seconds: int
 
@@ -96,6 +100,7 @@ class Config:
             target_emails=target_emails,
             confidence_threshold=confidence,
             camera_confidence_thresholds=camera_thresholds,
+            archive_dir=Path(values.get("ARCHIVE_DIR", "/data/archive")),
             poll_interval_seconds=poll_interval,
             reconnect_delay_seconds=reconnect_delay,
         )
@@ -194,6 +199,39 @@ def extract_jpeg_attachments(message: Message) -> list[tuple[str, bytes]]:
     return attachments
 
 
+def archive_image(
+    archive_dir: Path,
+    camera_name: str | None,
+    image_bytes: bytes,
+    received_at: datetime,
+) -> Path:
+    camera_dir = archive_dir / (camera_name or "Unknown")
+    camera_dir.mkdir(parents=True, exist_ok=True)
+    timestamp = received_at.astimezone(timezone.utc).strftime("%Y.%m.%d_%H.%M.%S")
+    base_name = f"{timestamp}_camera-alert"
+
+    suffix = 1
+    while True:
+        filename = f"{base_name}.jpg" if suffix == 1 else f"{base_name}-{suffix}.jpg"
+        target = camera_dir / filename
+        if target.exists():
+            if target.read_bytes() == image_bytes:
+                return target
+            suffix += 1
+            continue
+
+        temporary_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=camera_dir, prefix=".incoming-", delete=False) as temporary:
+                temporary_path = Path(temporary.name)
+                temporary.write(image_bytes)
+            os.replace(temporary_path, target)
+        finally:
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)
+        return target
+
+
 def send_alert(config: Config, subject: str, image_name: str, image_bytes: bytes) -> None:
     email = EmailMessage()
     email["From"] = config.smtp_user
@@ -222,6 +260,7 @@ def process_message(imap: imaplib.IMAP4_SSL, config: Config, model: object, uid:
     attachments = extract_jpeg_attachments(message)
     camera_name = camera_name_from_subject(subject)
     forwarded_subject = forwarded_subject_from_source(subject)
+    received_at = _message_date(message)
     confidence_threshold = config.camera_confidence_thresholds.get(
         camera_name, config.confidence_threshold
     )
@@ -230,11 +269,25 @@ def process_message(imap: imaplib.IMAP4_SSL, config: Config, model: object, uid:
         if not has_qualifying_detection(model, image_bytes, confidence_threshold):
             continue
 
+        archive_image(config.archive_dir, camera_name, image_bytes, received_at)
         send_alert(config, forwarded_subject, filename, image_bytes)
 
     status, _ = imap.uid("STORE", uid, "+FLAGS.SILENT", "(\\Seen)")
     if status != "OK":
         raise imaplib.IMAP4.error(f"Could not mark message {uid} as processed")
+
+
+def _message_date(message: Message) -> datetime:
+    date_header = message.get("Date")
+    if date_header:
+        try:
+            received_at = parsedate_to_datetime(str(date_header))
+            if received_at.tzinfo is None:
+                received_at = received_at.replace(tzinfo=timezone.utc)
+            return received_at.astimezone(timezone.utc)
+        except (TypeError, ValueError, OverflowError):
+            LOGGER.warning("Invalid email Date header; using current UTC time")
+    return datetime.now(timezone.utc)
 
 
 def poll_once(config: Config, model: object) -> None:

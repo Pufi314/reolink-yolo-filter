@@ -4,13 +4,13 @@ Status: implementation
 
 ## Overview
 
-Build a standalone Python service for Synology NAS that monitors a dedicated Reolink alert inbox, classifies attached JPEG images with a local YOLOv8 Nano model, and forwards only person or animal alerts. Images are processed in memory and are not stored on the NAS.
+Build a standalone Python service for Synology NAS that monitors a dedicated Reolink alert inbox, classifies attached JPEG images with a local YOLOv8 Nano model, and forwards only person or animal alerts. Qualifying images are backed up on the NAS in per-camera folders.
 
 ## User stories
 
 - As a camera owner, I want person detections forwarded promptly so I can respond to people at the remote site.
 - As a camera owner, I want animal detections forwarded promptly while insects and other false triggers remain silent.
-- As a camera owner, I want camera images classified and forwarded without creating local photo copies.
+- As a camera owner, I want qualifying camera images backed up in folders organized by camera.
 - As a Synology administrator, I want to configure and operate the service through Container Manager without putting credentials in the image.
 
 ## UI/UX
@@ -24,14 +24,16 @@ The service has no interactive UI. It exposes its status through container logs 
 - Use SMTP with TLS and `SMTP_USER`/`SMTP_PASSWORD` to send a new email to all comma-separated addresses in `TARGET_EMAIL`, attaching the original image. Set the forwarded subject to only the recognized camera name in brackets (for example, `[Sprcha]`), extracted from the source subject.
 - Use the model's COCO classes and the camera-specific threshold from `CAMERA_CONFIDENCE_THRESHOLDS`, falling back to `CONFIDENCE_THRESHOLD`. Forward an image if it contains any qualifying person or supported animal detection; do not distinguish between these detections in the email subject or body. Images with neither are discarded without notification.
 - Recognize the five configured camera names (`Sprcha`, `Chata`, `Altanok`, `Sad`, `Gang`) as case-insensitive whole words in the incoming subject. If a name is found, use only that canonical name in brackets as the forwarded subject. Otherwise, preserve the original source subject.
-- Keep image bytes in memory for inference and email delivery; do not create NAS photo copies.
-- Persist only the Ultralytics runtime configuration/cache on the NAS. Camera images are not written to that mount.
+- Save every qualifying image before SMTP delivery to `/data/archive/<camera>/YYYY.MM.DD_HH.MM.SS_camera-alert.jpg`, using the source email's Date header normalized to UTC. Store unknown camera names under `/data/archive/Unknown/`. If multiple distinct images map to the same timestamp, append a numeric collision suffix such as `-2`.
+- If SMTP delivery fails, keep the already archived image and leave the source email unprocessed for retry. Archive writes are idempotent for a retry of the same image.
+- Mount `/data/archive` to a persistent NAS project folder alongside the separate Ultralytics runtime configuration/cache.
 - Configure IMAP and SMTP host/account settings, comma-separated destinations, and default/per-camera confidence thresholds through environment variables and Compose. `ANIMAL_STRIDE` is omitted because the user confirmed it was a mistake and all animal images must be analyzed.
 
 ### Decisions
 
-- Chose not to store camera images on the NAS; images remain in memory only while being classified and sent.
-- Keep a separate bind-mounted directory only for Ultralytics runtime configuration/cache; it does not contain alert photos.
+- Chose to save every qualifying image in a flat per-camera folder using a UTC timestamp filename; no date subfolders or automatic retention cleanup.
+- Save qualifying images before attempting email delivery so temporary SMTP failures do not prevent photo backup.
+- Use an `Unknown` archive folder when the source subject contains no configured camera name, while preserving the original subject in the forwarded email.
 - Chose authenticated SMTP with TLS; SMTP credentials are separate from the IMAP inbox credentials.
 - Treat each JPEG attachment as an independent image and notification; do not skip animal images.
 - Use only the camera name in the forwarded subject, with no alert-type label or original subject text.
@@ -42,7 +44,8 @@ The service has no interactive UI. It exposes its status through container logs 
 - IMAP message: source mailbox identifier, message identifier, source subject, and zero or more JPEG attachments.
 - Image result: attachment bytes, detected class names and confidence scores, and one outcome: qualifying person/animal alert or discard.
 - Camera identity: one of `Sprcha`, `Chata`, `Altanok`, `Sad`, or `Gang`, parsed from the source email subject.
-- Runtime configuration: IMAP server/user/password, SMTP server/port/user/password, recipient list, default confidence threshold, and optional per-camera confidence thresholds. Secrets are supplied at runtime and not baked into the image.
+- Archive path: `/data/archive/<camera>/YYYY.MM.DD_HH.MM.SS_camera-alert.jpg`, UTC timestamps, numeric suffixes for distinct timestamp collisions, and `Unknown` for unrecognized cameras.
+- Runtime configuration: IMAP server/user/password, SMTP server/port/user/password, recipient list, default confidence threshold, optional per-camera confidence thresholds, and archive mount path. Secrets are supplied at runtime and not baked into the image.
 
 ## Behaviors
 
@@ -50,7 +53,9 @@ The service has no interactive UI. It exposes its status through container logs 
   Type: api
 - `shouldDiscardImagesWithoutPersonOrAnimal`: Images containing only insects, shadows, tree motion, or other non-person/non-animal detections produce no notification.
   Type: api
-- `shouldNotPersistCameraImagesOnNas`: Camera image bytes are used in memory for inference and email delivery but are never written to a NAS-mounted photo archive.
+- `shouldArchiveEveryQualifyingImageInItsCameraFolder`: Each person/animal image that passes the filter is saved in its camera folder with the specified timestamped filename before SMTP delivery; unknown cameras use `Unknown`.
+  Type: api
+- `shouldKeepArchivedImageWhenEmailDeliveryFails`: If email delivery fails, the qualifying image remains archived and the source email is left unprocessed for retry without creating duplicate archive files for that image.
   Type: api
 - `shouldUsePerCameraConfidenceThresholds`: Each camera uses its configured threshold override when present and otherwise uses the global confidence threshold.
   Type: api
@@ -60,13 +65,13 @@ The service has no interactive UI. It exposes its status through container logs 
   Type: api
 - `shouldLoadRuntimeConfigurationFromEnvironment`: The service reads credentials, endpoints, destination, and confidence threshold at runtime and reports missing or invalid required configuration clearly.
   Type: api
-- `shouldRunFromSynologyContainerManager`: The supplied Dockerfile and Compose configuration build and run the service with a documented environment-file setup and no photo archive mount.
+- `shouldRunFromSynologyContainerManager`: The supplied Dockerfile and Compose configuration build and run the service with a documented environment-file setup and persistent archive/model-cache mounts.
   Type: api
 
 ## Out of scope
 
 - Telegram notifications.
-- NAS photo archiving or retention.
+- Automatic NAS archive retention/deletion policy.
 - Web dashboard, camera-side configuration, or cloud inference.
 - GPU-specific acceleration.
 - Notifications for objects outside person and supported COCO animal classes.

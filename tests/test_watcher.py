@@ -1,7 +1,7 @@
 import io
-import os
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from email.message import EmailMessage
 from pathlib import Path
 from types import SimpleNamespace
@@ -56,6 +56,7 @@ def config_for() -> watcher.Config:
         target_emails=("recipient@example.com",),
         confidence_threshold=0.5,
         camera_confidence_thresholds={"Chata": 0.3},
+        archive_dir=Path(tempfile.mkdtemp()),
         poll_interval_seconds=15,
         reconnect_delay_seconds=30,
     )
@@ -125,6 +126,15 @@ class MessageProcessingTests(unittest.TestCase):
         self.assertEqual(classify.call_count, 2)
         self.assertEqual([call.args[2] for call in classify.call_args_list], [0.5, 0.5])
         self.assertEqual([call.args[1] for call in send.call_args_list], ["[Sprcha]", "[Sprcha]"])
+        archived_files = sorted((config.archive_dir / "Sprcha").glob("*.jpg"))
+        self.assertEqual(len(archived_files), 2)
+        self.assertEqual(
+            [path.name for path in archived_files],
+            [
+                "2026.10.25_12.00.00_camera-alert-2.jpg",
+                "2026.10.25_12.00.00_camera-alert.jpg",
+            ],
+        )
         self.assertEqual(imap.calls[-1], ("STORE", "42", "+FLAGS.SILENT", "(\\Seen)"))
 
     def test_camera_threshold_override_is_used_for_each_image(self):
@@ -155,24 +165,23 @@ class MessageProcessingTests(unittest.TestCase):
 
         self.assertEqual(classify.call_args.args[2], config.confidence_threshold)
 
-    def test_processing_does_not_write_images_to_disk(self):
+    def test_qualifying_image_is_archived_by_camera_and_timestamp(self):
         email = EmailMessage()
         email["Subject"] = "An alarm from Sprcha."
+        email["Date"] = "Thu, 17 Dec 2026 14:50:00 +0100"
         email.set_content("Camera alert")
         email.add_attachment(jpeg_bytes(), maintype="image", subtype="jpeg", filename="person.jpg")
         imap = FakeImap()
         config = config_for()
 
-        with tempfile.TemporaryDirectory() as working_dir:
-            original_cwd = Path.cwd()
-            try:
-                os.chdir(working_dir)
-                with patch.object(watcher, "has_qualifying_detection", return_value=True):
-                    with patch.object(watcher, "send_alert"):
-                        watcher.process_message(imap, config, object(), "46", email.as_bytes())
-                self.assertEqual(list(Path(working_dir).iterdir()), [])
-            finally:
-                os.chdir(original_cwd)
+        with patch.object(watcher, "has_qualifying_detection", return_value=True):
+            with patch.object(watcher, "send_alert"):
+                watcher.process_message(imap, config, object(), "46", email.as_bytes())
+
+        archived_files = list(config.archive_dir.rglob("*.jpg"))
+        self.assertEqual(len(archived_files), 1)
+        self.assertEqual(archived_files[0].parent.name, "Sprcha")
+        self.assertEqual(archived_files[0].name, "2026.12.17_13.50.00_camera-alert.jpg")
 
     def test_discarded_message_is_marked_processed_without_notification(self):
         email = EmailMessage()
@@ -187,6 +196,7 @@ class MessageProcessingTests(unittest.TestCase):
                 watcher.process_message(imap, config, object(), "43", email.as_bytes())
 
         send.assert_not_called()
+        self.assertEqual(list(config.archive_dir.rglob("*.jpg")), [])
         self.assertEqual(imap.calls[-1][0], "STORE")
 
     def test_unknown_camera_subject_is_forwarded_unchanged(self):
@@ -203,9 +213,14 @@ class MessageProcessingTests(unittest.TestCase):
 
         self.assertEqual(send.call_args.args[1], "An alarm from Garage.")
         self.assertEqual(imap.calls[-1][0], "STORE")
+        archived_files = list(config.archive_dir.rglob("*.jpg"))
+        self.assertEqual(len(archived_files), 1)
+        self.assertEqual(archived_files[0].parent.name, "Unknown")
 
     def test_delivery_failure_leaves_message_unprocessed(self):
         email = EmailMessage()
+        email["Subject"] = "PIR Alarm for Chata at 12:00"
+        email["Date"] = "Thu, 17 Dec 2026 14:50:00 +0100"
         email.set_content("Camera alert")
         email.add_attachment(jpeg_bytes(), maintype="image", subtype="jpeg", filename="person.jpg")
         imap = FakeImap()
@@ -214,9 +229,39 @@ class MessageProcessingTests(unittest.TestCase):
         with patch.object(watcher, "has_qualifying_detection", return_value=True):
             with patch.object(watcher, "send_alert", side_effect=OSError("SMTP unavailable")):
                 with self.assertRaises(OSError):
-                    email["Subject"] = "PIR Alarm for Chata at 12:00"
                     watcher.process_message(imap, config, object(), "44", email.as_bytes())
             self.assertEqual(imap.calls, [])
+        archived_files = list(config.archive_dir.rglob("*.jpg"))
+        self.assertEqual(len(archived_files), 1)
+        self.assertEqual(archived_files[0].parent.name, "Chata")
+
+    def test_reprocessing_message_does_not_duplicate_same_archive_image(self):
+        email = EmailMessage()
+        email["Subject"] = "An alarm from Gang."
+        email["Date"] = "Thu, 17 Dec 2026 14:50:00 +0100"
+        email.set_content("Camera alert")
+        email.add_attachment(jpeg_bytes(), maintype="image", subtype="jpeg", filename="camera.jpg")
+        imap = FakeImap()
+        config = config_for()
+
+        with patch.object(watcher, "has_qualifying_detection", return_value=True):
+            with patch.object(watcher, "send_alert"):
+                watcher.process_message(imap, config, object(), "50", email.as_bytes())
+                watcher.process_message(imap, config, object(), "50", email.as_bytes())
+
+        archived_files = list(config.archive_dir.rglob("*.jpg"))
+        self.assertEqual(len(archived_files), 1)
+        self.assertEqual(archived_files[0].name, "2026.12.17_13.50.00_camera-alert.jpg")
+
+    def test_distinct_images_with_same_timestamp_get_collision_safe_names(self):
+        date = datetime(2026, 12, 17, 13, 50, tzinfo=timezone.utc)
+        archive_dir = Path(tempfile.mkdtemp())
+
+        first = watcher.archive_image(archive_dir, "Sad", jpeg_bytes("red"), date)
+        second = watcher.archive_image(archive_dir, "Sad", jpeg_bytes("blue"), date)
+
+        self.assertEqual(first.name, "2026.12.17_13.50.00_camera-alert.jpg")
+        self.assertEqual(second.name, "2026.12.17_13.50.00_camera-alert-2.jpg")
 
     def test_alert_email_uses_camera_only_subject_and_authenticated_starttls(self):
         config = config_for()
