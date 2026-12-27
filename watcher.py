@@ -225,6 +225,8 @@ def archive_image(
             with tempfile.NamedTemporaryFile(dir=camera_dir, prefix=".incoming-", delete=False) as temporary:
                 temporary_path = Path(temporary.name)
                 temporary.write(image_bytes)
+            # NamedTemporaryFile creates 0600 files; Synology Photos/Drive need group/other read.
+            os.chmod(temporary_path, 0o644)
             os.replace(temporary_path, target)
         finally:
             if temporary_path is not None:

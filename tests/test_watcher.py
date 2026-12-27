@@ -1,4 +1,5 @@
 import io
+import os
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -262,6 +263,15 @@ class MessageProcessingTests(unittest.TestCase):
 
         self.assertEqual(first.name, "2026.12.17_13.50.00_camera-alert.jpg")
         self.assertEqual(second.name, "2026.12.17_13.50.00_camera-alert-2.jpg")
+
+    @unittest.skipIf(os.name == "nt", "POSIX file modes")
+    def test_archived_image_is_readable_by_other_users(self):
+        date = datetime(2026, 12, 17, 13, 50, tzinfo=timezone.utc)
+        archive_dir = Path(tempfile.mkdtemp())
+
+        path = watcher.archive_image(archive_dir, "Sad", jpeg_bytes(), date)
+
+        self.assertEqual(path.stat().st_mode & 0o777, 0o644)
 
     def test_alert_email_uses_camera_only_subject_and_authenticated_starttls(self):
         config = config_for()
