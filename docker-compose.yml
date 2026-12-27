@@ -10,5 +10,5 @@ services:
       ARCHIVE_DIR: /data/archive
       YOLO_CONFIG_DIR: /data/model-cache
     volumes:
-      - ./data/archive:/data/archive
+      - /volume1/photo/00_mix/00_Reolink:/data/archive
       - ./data/model-cache:/data/model-cache
