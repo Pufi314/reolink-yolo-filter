@@ -3,12 +3,12 @@ services:
     build: .
     container_name: reolink-alert-filter
     restart: unless-stopped
-    user: "${PUID:-1026}:${PGID:-100}"
+    user: "${PUID:-1026}:${PGID:-138862}"
     env_file:
       - .env
     environment:
       ARCHIVE_DIR: /data/archive
       YOLO_CONFIG_DIR: /data/model-cache
     volumes:
-      - ./data/archive:/data/archive
+      - /volume1/photo/00_mix/00_Reolink:/data/archive
       - ./data/model-cache:/data/model-cache
