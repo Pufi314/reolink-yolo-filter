@@ -24,9 +24,10 @@ The service has no interactive UI. It exposes its status through container logs 
 - Use SMTP with TLS and `SMTP_USER`/`SMTP_PASSWORD` to send a new email to all comma-separated addresses in `TARGET_EMAIL`, attaching the original image. Set the forwarded subject to only the recognized camera name in brackets (for example, `[Sprcha]`), extracted from the source subject.
 - Use the model's COCO classes and the camera-specific threshold from `CAMERA_CONFIDENCE_THRESHOLDS`, falling back to `CONFIDENCE_THRESHOLD`. Forward an image if it contains any qualifying person or supported animal detection; do not distinguish between these detections in the email subject or body. Images with neither are discarded without notification.
 - Recognize the five configured camera names (`Sprcha`, `Chata`, `Altanok`, `Sad`, `Gang`) as case-insensitive whole words in the incoming subject. If a name is found, use only that canonical name in brackets as the forwarded subject. Otherwise, preserve the original source subject.
-- Save every qualifying image before SMTP delivery to `/data/archive/<camera>/YYYY.MM.DD_HH.MM.SS_camera-alert.jpg`, using the source email's Date header normalized to UTC. Store unknown camera names under `/data/archive/Unknown/`. If multiple distinct images map to the same timestamp, append a numeric collision suffix such as `-2`.
+- Save every qualifying image before SMTP delivery to `<ARCHIVE_DIR>/<camera>/YYYY.MM.DD_HH.MM.SS_camera-alert.jpg`, using the source email's Date header normalized to UTC. Store unknown camera names under `<ARCHIVE_DIR>/Unknown/`. If multiple distinct images map to the same timestamp, append a numeric collision suffix such as `-2`.
 - If SMTP delivery fails, keep the already archived image and leave the source email unprocessed for retry. Archive writes are idempotent for a retry of the same image.
-- Mount `/data/archive` to a persistent NAS project folder alongside the separate Ultralytics runtime configuration/cache.
+- Mount only the configured archive folder of the NAS share over SMB 3.0 at `/data/archive`, so the container cannot see the rest of the share. Keep the separate Ultralytics runtime configuration/cache on its local persistent mount. This routes archive writes through DSM's SMB service so Photos and Drive can observe them.
+- Before loading the model or polling IMAP, verify that the archive path is writable and retry with a clear warning while it is unavailable.
 - Configure IMAP and SMTP host/account settings, comma-separated destinations, and default/per-camera confidence thresholds through environment variables and Compose. `ANIMAL_STRIDE` is omitted because the user confirmed it was a mistake and all animal images must be analyzed.
 
 ### Decisions
@@ -44,8 +45,8 @@ The service has no interactive UI. It exposes its status through container logs 
 - IMAP message: source mailbox identifier, message identifier, source subject, and zero or more JPEG attachments.
 - Image result: attachment bytes, detected class names and confidence scores, and one outcome: qualifying person/animal alert or discard.
 - Camera identity: one of `Sprcha`, `Chata`, `Altanok`, `Sad`, or `Gang`, parsed from the source email subject.
-- Archive path: `/data/archive/<camera>/YYYY.MM.DD_HH.MM.SS_camera-alert.jpg`, UTC timestamps, numeric suffixes for distinct timestamp collisions, and `Unknown` for unrecognized cameras.
-- Runtime configuration: IMAP server/user/password, SMTP server/port/user/password, recipient list, default confidence threshold, optional per-camera confidence thresholds, and archive mount path. Secrets are supplied at runtime and not baked into the image.
+- Archive path: `<ARCHIVE_DIR>/<camera>/YYYY.MM.DD_HH.MM.SS_camera-alert.jpg`, UTC timestamps, numeric suffixes for distinct timestamp collisions, and `Unknown` for unrecognized cameras.
+- Runtime configuration: IMAP server/user/password, SMTP server/port/user/password, recipient list, default confidence threshold, optional per-camera confidence thresholds, and archive mount path. SMB mount credentials and NAS paths are read from `.env`, not baked into the image or passed to the application container.
 
 ## Behaviors
 
@@ -65,7 +66,7 @@ The service has no interactive UI. It exposes its status through container logs 
   Type: api
 - `shouldLoadRuntimeConfigurationFromEnvironment`: The service reads credentials, endpoints, destination, and confidence threshold at runtime and reports missing or invalid required configuration clearly.
   Type: api
-- `shouldRunFromSynologyContainerManager`: The supplied Dockerfile and Compose configuration build and run the service with a documented environment-file setup and persistent archive/model-cache mounts.
+- `shouldRunFromSynologyContainerManager`: The supplied Dockerfile and Compose configuration build and run the service with a documented environment-file setup, SMB archive mount, and persistent model-cache mount.
   Type: api
 
 ## Out of scope

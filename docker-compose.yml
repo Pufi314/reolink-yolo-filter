@@ -3,12 +3,31 @@ services:
     build: .
     container_name: reolink-alert-filter
     restart: unless-stopped
-    user: "${PUID:-1026}:${PGID:-138862}"
-    env_file:
-      - .env
+    user: "${PUID:?Set PUID in .env}:${PGID:?Set PGID in .env}"
     environment:
+      IMAP_SERVER: "${IMAP_SERVER:?Set IMAP_SERVER in .env}"
+      IMAP_USER: "${IMAP_USER:?Set IMAP_USER in .env}"
+      IMAP_PASSWORD: "${IMAP_PASSWORD:?Set IMAP_PASSWORD in .env}"
+      SMTP_SERVER: "${SMTP_SERVER:?Set SMTP_SERVER in .env}"
+      SMTP_PORT: "${SMTP_PORT:?Set SMTP_PORT in .env}"
+      SMTP_USER: "${SMTP_USER:?Set SMTP_USER in .env}"
+      SMTP_PASSWORD: "${SMTP_PASSWORD:?Set SMTP_PASSWORD in .env}"
+      TARGET_EMAIL: "${TARGET_EMAIL:?Set TARGET_EMAIL in .env}"
+      CONFIDENCE_THRESHOLD: "${CONFIDENCE_THRESHOLD:-0.5}"
+      CAMERA_CONFIDENCE_THRESHOLDS: "${CAMERA_CONFIDENCE_THRESHOLDS:-}"
+      POLL_INTERVAL_SECONDS: "${POLL_INTERVAL_SECONDS:-15}"
+      RECONNECT_DELAY_SECONDS: "${RECONNECT_DELAY_SECONDS:-30}"
+      LOG_LEVEL: "${LOG_LEVEL:-INFO}"
       ARCHIVE_DIR: /data/archive
       YOLO_CONFIG_DIR: /data/model-cache
     volumes:
-      - /volume1/photo/00_mix/00_Reolink:/data/archive
+      - archive-share:/data/archive
       - ./data/model-cache:/data/model-cache
+
+volumes:
+  archive-share:
+    driver: local
+    driver_opts:
+      type: cifs
+      o: "addr=${NAS_IP:?Set NAS_IP in .env},username=${NAS_USER:?Set NAS_USER in .env},password=${NAS_PASSWORD:?Set NAS_PASSWORD in .env},vers=3.0,iocharset=utf8,file_mode=0644,dir_mode=0755,uid=${PUID:?Set PUID in .env},gid=${PGID:?Set PGID in .env},rw"
+      device: "//${NAS_IP:?Set NAS_IP in .env}/${NAS_SHARE:?Set NAS_SHARE in .env}/${NAS_ARCHIVE_PATH:?Set NAS_ARCHIVE_PATH in .env}"

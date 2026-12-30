@@ -24,6 +24,7 @@ from PIL import Image
 
 LOGGER = logging.getLogger("reolink_watcher")
 CONNECTION_TIMEOUT = 30
+ARCHIVE_READY_RETRY_SECONDS = 10
 ANIMAL_CLASSES = frozenset(
     {"bird", "cat", "dog", "horse", "sheep", "cow", "elephant", "bear", "zebra", "giraffe"}
 )
@@ -226,12 +227,42 @@ def archive_image(
                 temporary_path = Path(temporary.name)
                 temporary.write(image_bytes)
             # NamedTemporaryFile creates 0600 files; Synology Photos/Drive need group/other read.
-            os.chmod(temporary_path, 0o644)
+            try:
+                os.chmod(temporary_path, 0o644)
+            except OSError:
+                # CIFS mounts may enforce file_mode instead of supporting chmod.
+                LOGGER.warning("Archive filesystem rejected chmod; relying on its configured file mode")
             os.replace(temporary_path, target)
         finally:
             if temporary_path is not None:
                 temporary_path.unlink(missing_ok=True)
         return target
+
+
+def _probe_archive_writable(archive_dir: Path) -> None:
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=archive_dir, prefix=".archive-write-check-"):
+        pass
+
+
+def wait_for_archive_writable(
+    archive_dir: Path,
+    retry_interval_seconds: int = ARCHIVE_READY_RETRY_SECONDS,
+) -> None:
+    while True:
+        try:
+            _probe_archive_writable(archive_dir)
+        except OSError as error:
+            LOGGER.warning(
+                "Archive path %s is not writable yet (%s); retrying in %s seconds",
+                archive_dir,
+                error,
+                retry_interval_seconds,
+            )
+            time.sleep(retry_interval_seconds)
+            continue
+        LOGGER.info("Archive path is writable: %s", archive_dir)
+        return
 
 
 def send_alert(config: Config, subject: str, image_name: str, image_bytes: bytes) -> None:
@@ -354,6 +385,8 @@ def main() -> None:
     except ValueError as error:
         LOGGER.error("Invalid configuration: %s", error)
         raise SystemExit(2) from error
+
+    wait_for_archive_writable(config.archive_dir)
 
     try:
         model = load_model()

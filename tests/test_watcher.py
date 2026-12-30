@@ -273,6 +273,33 @@ class MessageProcessingTests(unittest.TestCase):
 
         self.assertEqual(path.stat().st_mode & 0o777, 0o644)
 
+    def test_archive_succeeds_when_cifs_does_not_allow_chmod(self):
+        date = datetime(2026, 12, 17, 13, 50, tzinfo=timezone.utc)
+        archive_dir = Path(tempfile.mkdtemp())
+
+        with patch.object(watcher.os, "chmod", side_effect=PermissionError("read-only mode")):
+            path = watcher.archive_image(archive_dir, "Sad", jpeg_bytes(), date)
+
+        self.assertTrue(path.is_file())
+
+    def test_wait_for_archive_writable_returns_when_probe_succeeds(self):
+        archive_dir = Path(tempfile.mkdtemp())
+
+        watcher.wait_for_archive_writable(archive_dir, retry_interval_seconds=0)
+
+    def test_wait_for_archive_writable_retries_transient_errors(self):
+        archive_dir = Path(tempfile.mkdtemp())
+        with patch.object(
+            watcher,
+            "_probe_archive_writable",
+            side_effect=[OSError("share unavailable"), None],
+        ) as probe:
+            with patch.object(watcher.time, "sleep") as sleep:
+                watcher.wait_for_archive_writable(archive_dir, retry_interval_seconds=3)
+
+        self.assertEqual(probe.call_count, 2)
+        sleep.assert_called_once_with(3)
+
     def test_alert_email_uses_camera_only_subject_and_authenticated_starttls(self):
         config = config_for()
         smtp = MagicMock()
